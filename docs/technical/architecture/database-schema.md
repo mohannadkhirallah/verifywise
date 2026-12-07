@@ -4,6 +4,18 @@
 
 VerifyWise uses PostgreSQL with Sequelize ORM. All data lives in a single `verifywise` schema, with tenant isolation enforced via `organization_id` columns on tenant-scoped tables. There are 60+ Sequelize models covering users, organizations, projects, vendors, risks, approvals, and compliance frameworks.
 
+The complete table and column listing (144 models, generated from `Servers/domain.layer`) is in [database-schema-reference.md](./database-schema-reference.md). DDL lives in `Servers/database/migrations`; models for tenant tables can omit `organization_id` because queries are raw SQL that filter on it.
+
+## How the data model fits together
+
+1. **Identity and tenancy.** `organizations` is the tenant. `users` are global; `organization_members` gives a user a role (`roles`) in each organization. `super_admins` marks platform admins with no organization. Nearly every other table carries `organization_id` (FK to `organizations`, `ON DELETE CASCADE`), so deleting an organization removes its data.
+2. **Use cases are the hub.** `projects` is a use case. It connects to people (`project_members`), vendors (`vendors_projects`), frameworks (`projects_frameworks`), risks (`project_risks`), models (`model_inventories_projects_frameworks`), datasets (`dataset_projects`) and files.
+3. **Frameworks are split into structure and answers.** Shared `*_struct_*` tables (and EU AI Act `topics`, `subtopics`, `controls`, `questions`, ISO `clause_struct_iso`, `annexcategory_struct_iso`, ...) hold the fixed framework content. Per-project tables (`answers_eu`, `controls_eu`, `subclauses_iso`, `annexcontrols_iso27001`, ...) hold the responses, and `*__risks` link tables connect them to risks. Bundled frameworks (ids 5–28) are defined in `Servers/structures`.
+4. **Risk and inventory.** `project_risks` and `vendor_risks` are the risk registers; `risk_history` records changes. `model_inventories` (with `model_inventory_history` and `model_inventory_change_history`) and `datasets` are the governed assets; `model_risks` ties risks to models.
+5. **Workflow layer.** Approvals: `approval_workflows` → `approval_workflow_steps` → `approval_step_approvers` define the template; `approval_requests` → `approval_request_steps` → `approval_request_step_approvals` hold runtime state. Automations: `automations` with `automation_triggers`/`automation_actions` and `automation_execution_logs`. Also `tasks` (+ `task_assignees`), `policy_manager`, `ai_incident_managements`, `intake_forms`/`intake_submissions`.
+6. **Specialised domains.** MRM (`mrm_*`), FRIA (`fria_*`), post-market monitoring (`post_market_monitoring_*`), AI detection (`ai_detection_*`), governance OS (`governance_*`), AI Trust Centre/Index, and integrations (Slack, MLflow, GitHub, SSO, LLM keys).
+7. **Conventions.** `id SERIAL` primary keys, `created_at`/`updated_at` timestamps, `is_demo` flags on seeded rows, ENUMs for statuses, JSONB for flexible payloads, and soft delete where noted below.
+
 ## Schema Architecture
 
 ```
@@ -50,7 +62,7 @@ VerifyWise uses PostgreSQL with Sequelize ORM. All data lives in a single `verif
 ┌─────────────────┐     N:M     ┌─────────────────┐
 │     vendors     │◄───────────►│    projects     │
 └────────┬────────┘             └─────────────────┘
-         │                      (via vendor_projects)
+         │                      (via vendors_projects)
          │ 1:N
          ▼
 ┌─────────────────┐
@@ -60,7 +72,7 @@ VerifyWise uses PostgreSQL with Sequelize ORM. All data lives in a single `verif
 ┌─────────────────┐     N:M     ┌─────────────────┐
 │    projects     │◄───────────►│   frameworks    │
 └─────────────────┘             └─────────────────┘
-                                (via project_frameworks)
+                                (via projects_frameworks)
 
 ┌─────────────────────────────────────────────────────────────┐
 │                    APPROVAL WORKFLOW                         │
@@ -788,7 +800,7 @@ UNIQUE (uc_id)
 
 -- Composite Keys
 PRIMARY KEY (user_id, project_id) ON project_members
-PRIMARY KEY (vendor_id, project_id) ON vendor_projects
+PRIMARY KEY (vendor_id, project_id) ON vendors_projects
 ```
 
 ### Foreign Key Relationships
@@ -805,8 +817,8 @@ vendors.assignee → users.id
 vendors.reviewer → users.id
 vendor_risks.vendor_id → vendors.id
 vendor_risks.action_owner → users.id
-vendor_projects.vendor_id → vendors.id
-vendor_projects.project_id → projects.id
+vendors_projects.vendor_id → vendors.id
+vendors_projects.project_id → projects.id
 project_risks.risk_owner → users.id
 project_risks.risk_approval → users.id
 files.uploaded_by → users.id
